@@ -1,0 +1,3 @@
+"user_id","image_paths","user_claim","claim_object"
+"CLM-001","damage_001.jpg;damage_002.jpg","My car front bumper is dented.","car"
+"CLM-002","hail_001.jpg","Hail damage on the hood.","car"

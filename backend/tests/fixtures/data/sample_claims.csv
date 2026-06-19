@@ -1,0 +1,3 @@
+"user_id","image_paths","user_claim","claim_object","evidence_standard_met","evidence_standard_met_reason","risk_flags","issue_type","object_part","claim_status","claim_status_justification","supporting_image_ids","valid_image","severity"
+"SMP-001","sample_001.jpg","Rear bumper dent after parking accident.","car","true","Rear bumper dent visible in image.","none","dent","rear_bumper","supported","Image supports claim.","sample_001.jpg","true","medium"
+"SMP-002","sample_002a.jpg;sample_002b.jpg","Windshield crack from stone.","car","true","Windshield crack clearly visible.","none","crack","windshield","supported","Close-up shows crack.","sample_002b.jpg","true","medium"

@@ -1,0 +1,6 @@
+requirement_id,claim_object,applies_to,minimum_image_evidence
+REQ_CAR_BODY,car,body panel dent or scratch,"The claimed car panel or bumper should be visible from an angle where surface marks or deformation can be assessed."
+REQ_CAR_GLASS,car,glass crack or break,"The claimed glass should be visible clearly enough to inspect cracks, breakage, or missing parts."
+REQ_LAPTOP_SCREEN,laptop,screen or keyboard damage,"The claimed laptop screen or keyboard should be visible clearly enough to inspect cracks, stains, or missing keys."
+REQ_PACKAGE_EXT,package,exterior crush or tear,"The package exterior should be visible clearly enough to inspect packaging damage."
+REQ_GENERAL,all,general claim review,"The claimed object and relevant part should be visible clearly enough to inspect the claimed condition."

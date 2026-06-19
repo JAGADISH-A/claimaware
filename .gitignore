@@ -1,0 +1,114 @@
+# ===========================================
+# Python
+# ===========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+env/
+*.egg
+
+# ===========================================
+# Testing
+# ===========================================
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+
+# ===========================================
+# Linting / Type checking
+# ===========================================
+.mypy_cache/
+.ruff_cache/
+.pytype/
+
+# ===========================================
+# Environment / Secrets
+# ===========================================
+.env
+.env.*
+!.env.example
+
+# ===========================================
+# Competition Data (large CSVs, images)
+# ===========================================
+backend/data/*.csv
+backend/data/images/
+backend/data/**/*.jpg
+backend/data/**/*.png
+backend/data/**/*.jpeg
+backend/data/**/*.gif
+backend/data/**/*.bmp
+backend/data/**/*.tiff
+
+# Keep test fixtures (small, version-controlled)
+!backend/tests/fixtures/
+!backend/tests/fixtures/data/
+
+# ===========================================
+# IDE
+# ===========================================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.settings/
+.classpath
+*.sublime-project
+*.sublime-workspace
+
+# ===========================================
+# OS
+# ===========================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# ===========================================
+# Docker
+# ===========================================
+*.log
+docker-compose.override.yml
+
+# ===========================================
+# Node / Frontend
+# ===========================================
+node_modules/
+dist/
+*.local
+.nuxt/
+.output/
+.vercel/
+*.tsbuildinfo
+
+# ===========================================
+# Databases
+# ===========================================
+*.db
+*.sqlite
+*.sqlite3
+
+# ===========================================
+# Logs
+# ===========================================
+logs/
+*.log
+
+# ===========================================
+# Misc
+# ===========================================
+*.bak
+*.tmp
+*.temp
+.cache/
