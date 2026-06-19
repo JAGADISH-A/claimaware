@@ -48,10 +48,11 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = 25
     claim_processing_timeout_seconds: int = 300
 
-    # LLM provider configuration (placeholders for final prompting phase)
-    llm_provider: str = "openai"
-    llm_model: str = "gpt-4o"
+    # LLM provider configuration
+    llm_provider: str = "gemini"
+    llm_model: str = "gemini-2.0-flash-001"
     llm_api_key: str = ""
+    gemini_api_key: str = ""
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_max_tokens: int = Field(default=1024, ge=1)
 

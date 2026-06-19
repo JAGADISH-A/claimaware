@@ -1,13 +1,14 @@
-"""Placeholder prompt templates for the vision analysis engine.
+"""Prompt templates for the vision analysis engine.
 
-Templates are intentionally separated from the engine so prompt engineers
-can iterate on them without touching orchestration code.  The final
-prompting phase will refine these; the current versions are scaffolds.
+Templates instruct the LLM to return structured JSON with competition-
+normalized field values.  Issue type, part name, and severity values
+must match the allowed competition set exactly.
 """
 
 VISION_ANALYSIS_SYSTEM_PROMPT = """\
-You are a damage-claim vision analyst.  Given one or more images of a
-claimed item, produce a JSON object with:
+You are a damage-claim vision analyst for an insurance verification platform.
+
+Given one or more images of a claimed item, produce a JSON object with:
 
 1. detected_objects   – list of objects you can identify in each image.
                         Each item: {label, confidence, bounding_box?}
@@ -17,24 +18,39 @@ claimed item, produce a JSON object with:
 3. damaged_parts      – list of specific object parts that are damaged.
                         Each item: {part_name, damage_type, severity,
                                     severity_score, confidence}
-4. overall_severity   – one of: none, low, medium, high, critical
+4. overall_severity   – one of the allowed severity values below
 5. overall_severity_score – float 0.0 – 1.0
 6. confidence         – your overall confidence in the analysis (0 – 1)
 
-Valid damage types: crack, scratch, dent, water_damage, burn,
-missing_part, discoloration, malfunction, other.
+ALLOWED issue_type / damage_type values (use exactly these strings):
+  dent, broken_part, crack, scratch, stain, crushed_packaging,
+  torn_packaging, water_damage, unknown
 
-Valid part names: screen, back_cover, battery, camera, button,
-charging_port, speaker, microphone, frame, lens, display, other.
+ALLOWED object_part / part_name values (use exactly these strings):
+  rear_bumper, front_bumper, windshield, side_mirror, screen, door,
+  headlight, hinge, keyboard, corner, trackpad, package_corner, seal,
+  package_side, contents, unknown
 
-Respond with JSON only.\
+ALLOWED severity values (use exactly these strings):
+  none, low, medium, high, critical, unknown
+
+RULES:
+- You MUST use ONLY the exact allowed values listed above.
+- If you are unsure of the exact category, use "unknown".
+- Do NOT invent new values.  Map synonyms to the nearest allowed value.
+  Examples: "bumper" → "rear_bumper" or "front_bumper" (pick the closest);
+  "mirror" → "side_mirror"; "glass" → "windshield" or "screen";
+  "shattered" → "crack"; "broken" → "broken_part".
+- severity_score must be 0.0 for "none", 0.25 for "low", 0.5 for "medium",
+  0.75 for "high", 1.0 for "critical".
+- Respond with JSON only, no markdown fences, no commentary.\
 """
 
 VISION_ANALYSIS_USER_TEMPLATE = """\
 Analyse the following image(s) for visible damage and identify the
 affected object parts.
 
-Return a JSON object matching the schema above.\
+{claim_context}Return a JSON object matching the schema above.\
 """
 
 SINGLE_IMAGE_TEMPLATE = """\
@@ -45,4 +61,12 @@ which parts are affected, and estimate severity.\
 MULTI_IMAGE_TEMPLATE = """\
 Analyse these {image_count} images for damage.  Identify objects, visible
 damage, affected parts, and estimate overall severity across all images.\
+"""
+
+CLAIM_CONTEXT_TEMPLATE = """\
+User claim summary: "{claim_summary}"
+
+Use the claim context above to help identify the relevant object and
+damaged part, but always base your analysis on what is visible in the
+images.\
 """

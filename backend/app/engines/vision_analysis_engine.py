@@ -1,11 +1,14 @@
 """Vision analysis engine — parses VLM output into structured damage data.
 
 Different VLM providers are injected via the IVisionProvider interface,
-keeping the engine itself provider-agnostic.
+keeping the engine itself provider-agnostic.  Includes post-processing
+normalization that maps LLM outputs to exact competition-allowed values
+for issue_type, object_part, and severity fields.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -20,6 +23,7 @@ from app.engines.vision.models import (
     VisionAnalysisResult,
 )
 from app.engines.vision.prompts import (
+    CLAIM_CONTEXT_TEMPLATE,
     SINGLE_IMAGE_TEMPLATE,
     VISION_ANALYSIS_SYSTEM_PROMPT,
 )
@@ -30,14 +34,146 @@ logger = get_logger(__name__)
 
 _SEVERITY_ORDER: list[str] = [s.value for s in SeverityLevel]
 
+# ---------------------------------------------------------------------------
+# Competition-allowed value sets
+# ---------------------------------------------------------------------------
+
+ALLOWED_ISSUE_TYPES: set[str] = {
+    "dent", "broken_part", "crack", "scratch", "stain",
+    "crushed_packaging", "torn_packaging", "water_damage", "unknown",
+}
+
+ALLOWED_PART_NAMES: set[str] = {
+    "rear_bumper", "front_bumper", "windshield", "side_mirror", "screen",
+    "door", "headlight", "hinge", "keyboard", "corner", "trackpad",
+    "package_corner", "seal", "package_side", "contents", "unknown",
+}
+
+ALLOWED_SEVERITY: set[str] = {
+    "none", "low", "medium", "high", "critical", "unknown",
+}
+
+# ---------------------------------------------------------------------------
+# Synonym / fuzzy mapping tables
+# ---------------------------------------------------------------------------
+
+_ISSUE_TYPE_SYNONYMS: dict[str, str] = {
+    "chipped": "crack",
+    "chip": "crack",
+    "shattered": "crack",
+    "fracture": "crack",
+    "fractured": "crack",
+    "spider_web_crack": "crack",
+    "cracked_screen": "crack",
+    "broken_glass": "crack",
+    "broken": "broken_part",
+    "missing": "broken_part",
+    "detached": "broken_part",
+    "fell_off": "broken_part",
+    "torn": "torn_packaging",
+    "ripped": "torn_packaging",
+    "open_package": "torn_packaging",
+    "torn_open": "torn_packaging",
+    "crushed": "crushed_packaging",
+    "crumpled": "crushed_packaging",
+    "dented": "dent",
+    "dent_mark": "dent",
+    "scrape": "scratch",
+    "scraped": "scratch",
+    "scuff": "scratch",
+    "scuffed": "scratch",
+    "abraded": "scratch",
+    "mark": "scratch",
+    "water_stain": "water_damage",
+    "water": "water_damage",
+    "liquid_damage": "water_damage",
+    "liquid": "water_damage",
+    "spill": "water_damage",
+    "moisture": "water_damage",
+    "stained": "stain",
+    "discoloration": "stain",
+    "discoloured": "stain",
+    "discolored": "stain",
+    "yellowed": "stain",
+    "deformation": "dent",
+    "bent": "dent",
+    "smashed": "crack",
+    "hole": "broken_part",
+    "gash": "scratch",
+}
+
+_PART_NAME_SYNONYMS: dict[str, str] = {
+    "bumper": "rear_bumper",
+    "rear_bumper_area": "rear_bumper",
+    "back_bumper": "rear_bumper",
+    "back": "rear_bumper",
+    "front_bumper_area": "front_bumper",
+    "front": "front_bumper",
+    "bonnet": "front_bumper",
+    "hood": "front_bumper",
+    "windscreen": "windshield",
+    "front_glass": "windshield",
+    "front_window": "windshield",
+    "side_view_mirror": "side_mirror",
+    "mirror": "side_mirror",
+    "wing_mirror": "side_mirror",
+    "rearview_mirror": "side_mirror",
+    "lcd": "screen",
+    "oled": "screen",
+    "display": "screen",
+    "display_panel": "screen",
+    "display_glass": "screen",
+    "door_panel": "door",
+    "car_door": "door",
+    "side_panel": "door",
+    "head_lamp": "headlight",
+    "head_lamp_assembly": "headlight",
+    "light": "headlight",
+    "hinge_area": "hinge",
+    "screen_hinge": "hinge",
+    "keyboard_area": "keyboard",
+    "keys": "keyboard",
+    "key_area": "keyboard",
+    "corner_area": "corner",
+    "laptop_corner": "corner",
+    "edge": "corner",
+    "trackpad_area": "trackpad",
+    "touchpad": "trackpad",
+    "pkg_corner": "package_corner",
+    "box_corner": "package_corner",
+    "package_seal": "seal",
+    "seal_area": "seal",
+    "tape": "seal",
+    "pkg_side": "package_side",
+    "box_side": "package_side",
+    "package_surface": "package_side",
+    "package_body": "package_side",
+    "pkg_contents": "contents",
+    "contents_missing": "contents",
+    "product": "contents",
+    "item": "contents",
+    "windshield_crack": "crack",
+}
+
+# Map SeverityLevel enum values to canonical severity scores.
+_SEVERITY_SCORE_MAP: dict[str, float] = {
+    "none": 0.0,
+    "low": 0.25,
+    "medium": 0.5,
+    "high": 0.75,
+    "critical": 1.0,
+    "unknown": 0.0,
+}
+
 
 class VisionAnalysisEngine(IVisionAnalysisEngine):
     """Extracts structured damage intelligence from images via a VLM.
 
     The engine constructs prompts, delegates image analysis to the
     injected ``IVisionProvider``, then parses the JSON response into a
-    typed ``VisionAnalysisResult``.  Swapping the VLM backend requires
-    only providing a different ``IVisionProvider`` implementation.
+    typed ``VisionAnalysisResult``.  Post-processing normalizes all
+    issue-type, part-name, and severity values to the exact
+    competition-allowed set.
     """
 
     def __init__(self, provider: IVisionProvider, settings: Settings) -> None:
@@ -45,13 +181,36 @@ class VisionAnalysisEngine(IVisionAnalysisEngine):
         self._settings = settings
 
     async def analyse(self, image_paths: list[str]) -> VisionAnalysisResult:
+        return await self.analyse_with_claim(image_paths, claim_summary="")
+
+    async def analyse_single(self, image_path: str) -> VisionAnalysisResult:
+        return await self.analyse_with_claim([image_path], claim_summary="")
+
+    async def analyse_with_claim(
+        self,
+        image_paths: list[str],
+        claim_summary: str = "",
+    ) -> VisionAnalysisResult:
+        """Analyse images with optional claim context for better grounding.
+
+        Parameters
+        ----------
+        image_paths:
+            Paths to images to analyse.
+        claim_summary:
+            Optional short summary of the user's claim to help the LLM
+            focus on the relevant object and damage type.
+        """
         if not image_paths:
             logger.info("No images provided, returning empty result")
             return VisionAnalysisResult()
 
-        prompt = self._build_system_prompt()
+        prompt = self._build_system_prompt(claim_summary)
         response = await self._provider.analyze_multi(image_paths, prompt)
         result = self._parse_response(response.text, image_paths)
+
+        # Post-process: normalize to exact competition values
+        result = self._normalize_result(result)
 
         logger.info(
             "Vision analysis complete: objects=%d damage=%d parts=%d severity=%s",
@@ -62,18 +221,26 @@ class VisionAnalysisEngine(IVisionAnalysisEngine):
         )
         return result
 
-    async def analyse_single(self, image_path: str) -> VisionAnalysisResult:
-        prompt = f"{VISION_ANALYSIS_SYSTEM_PROMPT}\n\n{SINGLE_IMAGE_TEMPLATE}"
-        response = await self._provider.analyze(image_path, prompt)
-        return self._parse_response(response.text, [image_path])
-
     # ------------------------------------------------------------------
     # Prompt construction
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _build_system_prompt() -> str:
-        return VISION_ANALYSIS_SYSTEM_PROMPT
+    def _build_system_prompt(self, claim_summary: str = "") -> str:
+        if claim_summary:
+            context = CLAIM_CONTEXT_TEMPLATE.format(claim_summary=claim_summary)
+            user_prompt = (
+                "Analyse the following image(s) for visible damage and "
+                "identify the affected object parts.\n\n"
+                f"{context}\n\n"
+                "Return a JSON object matching the schema above."
+            )
+        else:
+            user_prompt = (
+                "Analyse the following image(s) for visible damage and "
+                "identify the affected object parts.\n\n"
+                "Return a JSON object matching the schema above."
+            )
+        return f"{VISION_ANALYSIS_SYSTEM_PROMPT}\n\n{user_prompt}"
 
     # ------------------------------------------------------------------
     # Response parsing
@@ -194,6 +361,104 @@ class VisionAnalysisEngine(IVisionAnalysisEngine):
                 )
             )
         return parts
+
+    # ------------------------------------------------------------------
+    # Competition-value normalization
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_result(result: VisionAnalysisResult) -> VisionAnalysisResult:
+        """Map all free-text outputs to exact competition-allowed values."""
+        # Normalize detected_damage damage_type fields
+        normalized_damage = []
+        for d in result.detected_damage:
+            norm_type = VisionAnalysisEngine._normalize_issue_type(d.damage_type)
+            normalized_damage.append(d.model_copy(update={"damage_type": norm_type}))
+
+        # Normalize damaged_parts: part_name, damage_type, severity
+        normalized_parts: list[DamagedPart] = []
+        for p in result.damaged_parts:
+            norm_part = VisionAnalysisEngine._normalize_part_name(p.part_name)
+            norm_type = VisionAnalysisEngine._normalize_issue_type(p.damage_type)
+            norm_severity = VisionAnalysisEngine._normalize_severity(p.severity.value)
+            norm_score = VisionAnalysisEngine._severity_to_score(norm_severity)
+            normalized_parts.append(
+                p.model_copy(
+                    update={
+                        "part_name": norm_part,
+                        "damage_type": norm_type,
+                        "severity": SeverityLevel(norm_severity),
+                        "severity_score": norm_score,
+                    }
+                )
+            )
+
+        # Normalize overall severity
+        norm_overall = VisionAnalysisEngine._normalize_severity(
+            result.overall_severity.value
+        )
+
+        return result.model_copy(
+            update={
+                "detected_damage": normalized_damage,
+                "damaged_parts": normalized_parts,
+                "overall_severity": SeverityLevel(norm_overall),
+            }
+        )
+
+    @staticmethod
+    def _normalize_issue_type(raw: str) -> str:
+        """Map a raw damage-type string to the nearest competition-allowed value."""
+        cleaned = raw.strip().lower().replace(" ", "_").replace("-", "_")
+        if cleaned in ALLOWED_ISSUE_TYPES:
+            return cleaned
+        if cleaned in _ISSUE_TYPE_SYNONYMS:
+            return _ISSUE_TYPE_SYNONYMS[cleaned]
+        # Partial matching
+        for syn, target in _ISSUE_TYPE_SYNONYMS.items():
+            if syn in cleaned or cleaned in syn:
+                return target
+        return "unknown"
+
+    @staticmethod
+    def _normalize_part_name(raw: str) -> str:
+        """Map a raw part-name string to the nearest competition-allowed value."""
+        cleaned = raw.strip().lower().replace(" ", "_").replace("-", "_")
+        if cleaned in ALLOWED_PART_NAMES:
+            return cleaned
+        if cleaned in _PART_NAME_SYNONYMS:
+            return _PART_NAME_SYNONYMS[cleaned]
+        # Partial matching
+        for syn, target in _PART_NAME_SYNONYMS.items():
+            if syn in cleaned or cleaned in syn:
+                return target
+        return "unknown"
+
+    @staticmethod
+    def _normalize_severity(raw: str) -> str:
+        """Map a raw severity string to the nearest competition-allowed value."""
+        cleaned = raw.strip().lower()
+        if cleaned in ALLOWED_SEVERITY:
+            return cleaned
+        # Common synonyms
+        severity_synonyms: dict[str, str] = {
+            "moderate": "medium",
+            "severe": "high",
+            "minor": "low",
+            "catastrophic": "critical",
+            "extreme": "critical",
+            "negligible": "none",
+            "no_damage": "none",
+            "significant": "high",
+        }
+        if cleaned in severity_synonyms:
+            return severity_synonyms[cleaned]
+        return "unknown"
+
+    @staticmethod
+    def _severity_to_score(severity: str) -> float:
+        """Return the canonical score for a normalized severity string."""
+        return _SEVERITY_SCORE_MAP.get(severity, 0.0)
 
     # ------------------------------------------------------------------
     # Helpers

@@ -11,13 +11,16 @@ class RiskIndicator(StrEnum):
     """Risk flags the engine may emit.
 
     The engine NEVER declares fraud.  It only surfaces these indicators
-    for downstream human or automated review.
+    for downstream human or automated review.  Values are restricted to
+    the competition-approved set.
     """
 
     BLURRY_IMAGE = "blurry_image"
     CROPPED_OR_OBSTRUCTED = "cropped_or_obstructed"
+    LOW_LIGHT_OR_GLARE = "low_light_or_glare"
     WRONG_OBJECT = "wrong_object"
     WRONG_OBJECT_PART = "wrong_object_part"
+    DAMAGE_NOT_VISIBLE = "damage_not_visible"
     POSSIBLE_MANIPULATION = "possible_manipulation"
     NON_ORIGINAL_IMAGE = "non_original_image"
     MANUAL_REVIEW_REQUIRED = "manual_review_required"

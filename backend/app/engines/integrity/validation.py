@@ -1,7 +1,8 @@
 """Object validation — verifies the claimed object and part are visible.
 
 Uses the VLM provider to inspect the image and compare against the
-expected object label and part extracted from the claim.
+expected object label and part extracted from the claim.  Also checks
+whether damage is visible on the claimed part.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ class ObjectValidator:
         detected_label = str(parsed.get("detected_object", ""))
         object_matches = bool(parsed.get("object_matches_claim", True))
         part_visible = bool(parsed.get("claimed_part_visible", True))
+        damage_visible = bool(parsed.get("damage_visible", True))
         confidence = self._clamp_float(parsed.get("confidence", 0.0))
 
         risks: list[RiskIndicator] = []
@@ -58,6 +60,8 @@ class ObjectValidator:
             risks.append(RiskIndicator.WRONG_OBJECT)
         if not part_visible:
             risks.append(RiskIndicator.WRONG_OBJECT_PART)
+        if not damage_visible:
+            risks.append(RiskIndicator.DAMAGE_NOT_VISIBLE)
 
         return ObjectValidationResult(
             image_path=image_path,

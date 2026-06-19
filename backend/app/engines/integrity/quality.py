@@ -58,6 +58,8 @@ class ImageQualityAnalyzer:
         if is_blurry:
             risks.append(RiskIndicator.BLURRY_IMAGE)
         if is_low_light or has_glare:
+            risks.append(RiskIndicator.LOW_LIGHT_OR_GLARE)
+        if self._is_cropped_or_obstructed(image):
             risks.append(RiskIndicator.CROPPED_OR_OBSTRUCTED)
 
         logger.info(
@@ -109,3 +111,21 @@ class ImageQualityAnalyzer:
             return 0.0
         bright_pixels = int(np.count_nonzero(gray > self._glare_threshold))
         return bright_pixels / total
+
+    @staticmethod
+    def _is_cropped_or_obstructed(gray: cv2.typing.MatLike) -> bool:
+        """Heuristic: an image is likely cropped or obstructed when a large
+        contiguous region at the edges is near-black or near-white."""
+        h, w = gray.shape[:2]
+        if h == 0 or w == 0:
+            return False
+        border_width = max(1, min(h, w) // 10)
+        top = gray[:border_width, :]
+        bottom = gray[h - border_width :, :]
+        left = gray[:, :border_width]
+        right = gray[:, w - border_width :]
+        for strip in (top, bottom, left, right):
+            mean_val = float(np.mean(strip))
+            if mean_val < 15 or mean_val > 240:
+                return True
+        return False

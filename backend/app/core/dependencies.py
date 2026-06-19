@@ -109,17 +109,24 @@ def get_dataset_loader_service(
 
 def get_claim_understanding_engine(
     settings: Annotated[Settings, Depends(get_settings)],
+    cache: Annotated[ICacheService, Depends(get_cache_service_connected)],
 ) -> IClaimUnderstandingEngine:
     """Provide claim understanding engine instance."""
-    return LLMClaimUnderstandingEngine(settings=settings)
+    return LLMClaimUnderstandingEngine(settings=settings, cache=cache)
 
 
 def get_vision_provider(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> IVisionProvider:
-    """Provide vision-language model provider instance."""
-    from app.engines.vision.providers import StubVisionProvider
+    """Provide vision-language model provider instance.
 
+    Uses the production Gemini provider when an API key is configured,
+    otherwise falls back to the stub provider.
+    """
+    from app.engines.vision.providers import GeminiVisionProvider, StubVisionProvider
+
+    if settings.gemini_api_key:
+        return GeminiVisionProvider(settings=settings)
     return StubVisionProvider(settings=settings)
 
 
@@ -134,14 +141,23 @@ def get_vision_analysis_engine(
 def get_image_integrity_engine(
     provider: Annotated[IVisionProvider, Depends(get_vision_provider)],
     settings: Annotated[Settings, Depends(get_settings)],
+    cache: Annotated[ICacheService, Depends(get_cache_service_connected)],
 ) -> IImageIntegrityEngine:
-    """Provide image integrity engine instance."""
-    from app.engines.integrity.providers import StubManipulationProvider
+    """Provide image integrity engine instance.
+
+    Uses the production Gemini manipulation provider when an API key is
+    configured, otherwise falls back to the stub provider.  Results are
+    cached in Redis.
+    """
+    from app.engines.integrity.providers import GeminiManipulationProvider, StubManipulationProvider
+
+    manipulation = GeminiManipulationProvider(settings=settings) if settings.gemini_api_key else StubManipulationProvider()
 
     return ImageIntegrityEngine(
         vision_provider=provider,
         settings=settings,
-        manipulation_provider=StubManipulationProvider(),
+        manipulation_provider=manipulation,
+        cache=cache,
     )
 
 

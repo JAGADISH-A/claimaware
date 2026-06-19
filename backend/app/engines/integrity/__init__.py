@@ -12,13 +12,16 @@ from app.engines.integrity.models import (
     SingleImageIntegrityResult,
 )
 from app.engines.integrity.providers import (
+    GeminiManipulationProvider,
     IManipulationDetectionProvider,
     ManipulationProviderResponse,
+    StubManipulationProvider,
 )
 
 __all__ = [
     "DuplicateCheckResult",
     "ExifInspectionResult",
+    "GeminiManipulationProvider",
     "IManipulationDetectionProvider",
     "ImageIntegrityResult",
     "ImageQualityMetrics",
@@ -28,4 +31,5 @@ __all__ = [
     "ObjectValidationResult",
     "RiskIndicator",
     "SingleImageIntegrityResult",
+    "StubManipulationProvider",
 ]

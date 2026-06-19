@@ -2,9 +2,17 @@
 
 Uses Pillow when available for full EXIF parsing; falls back to a
 minimal OpenCV-based header sniff when Pillow is not installed.
+
+Detects:
+- Missing EXIF / missing timestamps
+- Suspicious timestamps (future dates, very old dates)
+- Modification metadata (Photoshop, GIMP, etc.)
+- Suspected screenshots
 """
 
 from __future__ import annotations
+
+from datetime import datetime, timezone
 
 from app.engines.integrity.models import ExifInspectionResult, RiskIndicator
 from app.logging import get_logger
@@ -21,6 +29,27 @@ _SCREENSHOT_KEYWORDS: frozenset[str] = frozenset({
     "gimp",
     "paint.net",
 })
+
+_MODIFICATION_KEYWORDS: frozenset[str] = frozenset({
+    "photoshop",
+    "gimp",
+    "paint.net",
+    "affinity",
+    "lightroom",
+    "snapseed",
+    "vSCO",
+    "afterlight",
+    "facetune",
+    "meitu",
+    "picsart",
+    "pixlr",
+    "canva",
+    "fotor",
+    "befunky",
+})
+
+# Timestamps before this year are considered suspicious for modern claims.
+_MIN_REASONABLE_YEAR = 2005
 
 
 class ExifInspector:
@@ -49,7 +78,11 @@ class ExifInspector:
         img = Image.open(image_path)
         raw_exif = img.getexif() if hasattr(img, "getexif") else {}
         if not raw_exif:
-            return ExifInspectionResult(image_path=image_path, has_exif=False)
+            return ExifInspectionResult(
+                image_path=image_path,
+                has_exif=False,
+                exif_risk_indicators=[RiskIndicator.MANUAL_REVIEW_REQUIRED],
+            )
 
         tags: dict[str, object] = {}
         for tag_id, value in raw_exif.items():
@@ -70,10 +103,22 @@ class ExifInspector:
                 kw in software.lower() for kw in _SCREENSHOT_KEYWORDS
             )
 
+        suspected_modification = False
+        if software:
+            suspected_modification = any(
+                kw in software.lower() for kw in _MODIFICATION_KEYWORDS
+            )
+
+        timestamp_suspicious = ExifInspector._is_timestamp_suspicious(original_timestamp)
+
         risks: list[RiskIndicator] = []
         if suspected_screenshot:
             risks.append(RiskIndicator.NON_ORIGINAL_IMAGE)
+        if suspected_modification:
+            risks.append(RiskIndicator.POSSIBLE_MANIPULATION)
         if not original_timestamp:
+            risks.append(RiskIndicator.MANUAL_REVIEW_REQUIRED)
+        elif timestamp_suspicious:
             risks.append(RiskIndicator.MANUAL_REVIEW_REQUIRED)
 
         return ExifInspectionResult(
@@ -106,3 +151,24 @@ class ExifInspector:
             has_exif=False,
             exif_risk_indicators=[RiskIndicator.MANUAL_REVIEW_REQUIRED],
         )
+
+    # ------------------------------------------------------------------
+    # Timestamp validation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_timestamp_suspicious(timestamp_str: str | None) -> bool:
+        """Return True if the EXIF timestamp is in the future or unreasonably old."""
+        if not timestamp_str:
+            return False
+        try:
+            # EXIF timestamps are typically "YYYY:MM:DD HH:MM:SS"
+            dt = datetime.strptime(timestamp_str, "%Y:%m:%d %H:%M:%S")
+            now = datetime.now()
+            if dt.year > now.year + 1:
+                return True
+            if dt.year < _MIN_REASONABLE_YEAR:
+                return True
+            return False
+        except (ValueError, TypeError):
+            return True

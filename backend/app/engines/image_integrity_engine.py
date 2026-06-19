@@ -3,10 +3,19 @@
 All sub-modules are composed here; the engine itself contains no pixel
 processing or VLM logic — it delegates to the focused helpers and
 merges their results into a single ``ImageIntegrityResult``.
+
+Caches results in Redis using a deterministic key derived from image
+paths + expected object/part.  Retries VLM-backed sub-modules on
+transient failures.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+
+from app.cache.interfaces.cache_service import ICacheService
 from app.config.settings import Settings
 from app.engines.integrity.exif import ExifInspector
 from app.engines.integrity.hashing import PerceptualHasher
@@ -29,13 +38,19 @@ from app.logging import get_logger
 
 logger = get_logger(__name__)
 
+_CACHE_PREFIX = "image_integrity"
+_CACHE_TTL_SECONDS = 3600
+_VLM_MAX_RETRIES = 2
+_VLM_RETRY_DELAY = 0.3
+
 
 class ImageIntegrityEngine(IImageIntegrityEngine):
     """Runs quality, object-validation, integrity, and manipulation checks.
 
     Sub-modules are injected so each can be replaced or stubbed
     independently.  When no manipulation provider is given, that
-    sub-step is silently skipped.
+    sub-step is silently skipped.  Results are cached in Redis when
+    a cache service is available.
     """
 
     def __init__(
@@ -43,6 +58,7 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
         vision_provider: IVisionProvider,
         settings: Settings,
         manipulation_provider: IManipulationDetectionProvider | None = None,
+        cache: ICacheService | None = None,
     ) -> None:
         self._quality = ImageQualityAnalyzer()
         self._validator = ObjectValidator(vision_provider)
@@ -50,6 +66,7 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
         self._exif = ExifInspector()
         self._manipulation = manipulation_provider
         self._settings = settings
+        self._cache = cache
 
     async def verify(
         self,
@@ -60,6 +77,12 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
         if not image_paths:
             logger.info("No images provided, returning empty integrity result")
             return ImageIntegrityResult()
+
+        cache_key = self._build_cache_key(image_paths, expected_object, expected_part)
+        cached = await self._get_from_cache(cache_key)
+        if cached is not None:
+            logger.info("Cache hit for integrity check (%d images)", len(image_paths))
+            return cached
 
         per_image: list[SingleImageIntegrityResult] = []
 
@@ -72,6 +95,15 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
         all_risks = self._collect_all_risks(per_image, duplicate_check)
         requires_manual = len(all_risks) > 0
 
+        result = ImageIntegrityResult(
+            image_results=per_image,
+            duplicate_check=duplicate_check,
+            all_risk_indicators=all_risks,
+            requires_manual_review=requires_manual,
+        )
+
+        await self._set_in_cache(cache_key, result)
+
         logger.info(
             "Integrity check complete: images=%d risks=%d manual_review=%s",
             len(image_paths),
@@ -79,12 +111,7 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
             requires_manual,
         )
 
-        return ImageIntegrityResult(
-            image_results=per_image,
-            duplicate_check=duplicate_check,
-            all_risk_indicators=all_risks,
-            requires_manual_review=requires_manual,
-        )
+        return result
 
     async def verify_single(
         self,
@@ -114,7 +141,9 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
 
         object_val: ObjectValidationResult | None = None
         if expected_object:
-            object_val = await self._validator.validate(image_path, expected_object, expected_part)
+            object_val = await self._validate_with_retry(
+                image_path, expected_object, expected_part
+            )
 
         exif = self._exif.inspect(image_path)
 
@@ -133,23 +162,76 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
             risk_indicators=risks,
         )
 
+    # ------------------------------------------------------------------
+    # VLM-backed sub-module retry wrappers
+    # ------------------------------------------------------------------
+
+    async def _validate_with_retry(
+        self,
+        image_path: str,
+        expected_object: str,
+        expected_part: str,
+    ) -> ObjectValidationResult:
+        last_error: Exception | None = None
+        for attempt in range(1, _VLM_MAX_RETRIES + 1):
+            try:
+                return await self._validator.validate(
+                    image_path, expected_object, expected_part
+                )
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    "Object validation failed (attempt %d/%d) for %s: %s",
+                    attempt,
+                    _VLM_MAX_RETRIES,
+                    image_path,
+                    exc,
+                )
+                if attempt < _VLM_MAX_RETRIES:
+                    await asyncio.sleep(_VLM_RETRY_DELAY * attempt)
+
+        logger.warning(
+            "Object validation exhausted retries for %s: %s",
+            image_path,
+            last_error,
+        )
+        return ObjectValidationResult(image_path=image_path)
+
     async def _check_manipulation(self, image_path: str) -> ManipulationRiskResult | None:
         if self._manipulation is None:
             return None
-        try:
-            response = await self._manipulation.analyse(image_path)
-            risks: list[RiskIndicator] = []
-            if response.risk_score > 0.5:
-                risks.append(RiskIndicator.POSSIBLE_MANIPULATION)
-            return ManipulationRiskResult(
-                image_path=image_path,
-                risk_score=response.risk_score,
-                risk_indicators=risks,
-                explanation=response.explanation,
-            )
-        except Exception:
-            logger.warning("Manipulation check failed for %s", image_path)
-            return None
+
+        last_error: Exception | None = None
+        for attempt in range(1, _VLM_MAX_RETRIES + 1):
+            try:
+                response = await self._manipulation.analyse(image_path)
+                risks: list[RiskIndicator] = []
+                if response.risk_score > 0.5:
+                    risks.append(RiskIndicator.POSSIBLE_MANIPULATION)
+                return ManipulationRiskResult(
+                    image_path=image_path,
+                    risk_score=response.risk_score,
+                    risk_indicators=risks,
+                    explanation=response.explanation,
+                )
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    "Manipulation check failed (attempt %d/%d) for %s: %s",
+                    attempt,
+                    _VLM_MAX_RETRIES,
+                    image_path,
+                    exc,
+                )
+                if attempt < _VLM_MAX_RETRIES:
+                    await asyncio.sleep(_VLM_RETRY_DELAY * attempt)
+
+        logger.warning(
+            "Manipulation check exhausted retries for %s: %s",
+            image_path,
+            last_error,
+        )
+        return None
 
     # ------------------------------------------------------------------
     # Risk aggregation
@@ -206,3 +288,45 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
                     merged.append(risk)
 
         return merged
+
+    # ------------------------------------------------------------------
+    # Cache helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_cache_key(
+        image_paths: list[str],
+        expected_object: str,
+        expected_part: str,
+    ) -> str:
+        content = json.dumps({
+            "paths": sorted(image_paths),
+            "object": expected_object,
+            "part": expected_part,
+        }, sort_keys=True)
+        content_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
+        return f"{_CACHE_PREFIX}:{content_hash}"
+
+    async def _get_from_cache(self, key: str) -> ImageIntegrityResult | None:
+        if self._cache is None:
+            return None
+        try:
+            data = await self._cache.get(key)
+            if data is None:
+                return None
+            return ImageIntegrityResult.model_validate(data)
+        except Exception as exc:
+            logger.debug("Cache read failed: %s", exc)
+            return None
+
+    async def _set_in_cache(self, key: str, result: ImageIntegrityResult) -> None:
+        if self._cache is None:
+            return
+        try:
+            await self._cache.set(
+                key,
+                result.model_dump(mode="json"),
+                ttl_seconds=_CACHE_TTL_SECONDS,
+            )
+        except Exception as exc:
+            logger.debug("Cache write failed: %s", exc)
