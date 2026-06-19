@@ -22,6 +22,7 @@ from app.engines.user_history_engine import UserHistoryEngine
 from app.engines.vision_analysis_engine import VisionAnalysisEngine
 from app.engines.vision.providers import IVisionProvider
 from app.evaluation.claim_evaluator import ClaimEvaluator
+from app.evaluation.decision_engine import DecisionEngine
 from app.orchestrator.claim_processing_orchestrator import ClaimProcessingOrchestrator
 from app.orchestrator.interfaces.claim_processing_orchestrator import IClaimProcessingOrchestrator
 from app.orchestrator.interfaces.verification_orchestrator import IVerificationOrchestrator
@@ -178,3 +179,8 @@ def get_user_history_engine(
 def get_app_settings(request: Request) -> Settings:
     """Retrieve settings from application state."""
     return request.app.state.settings
+
+
+def get_decision_engine() -> DecisionEngine:
+    """Provide the deterministic decision engine instance."""
+    return DecisionEngine()
