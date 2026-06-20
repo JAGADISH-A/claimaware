@@ -15,11 +15,12 @@ from app.orchestrator.interfaces.pipeline_state_manager import IPipelineStateMan
 from app.orchestrator.pipeline_keys import pipeline_cancel_key, pipeline_state_key
 
 PIPELINE_STAGE_ORDER: tuple[PipelineStageName, ...] = (
-    PipelineStageName.VALIDATE_IMAGES,
-    PipelineStageName.PREPROCESS_IMAGES,
-    PipelineStageName.EXTRACT_METADATA,
-    PipelineStageName.DETECT_DAMAGE,
-    PipelineStageName.EVALUATE_CLAIM,
+    PipelineStageName.UNDERSTAND_CLAIM,
+    PipelineStageName.ANALYZE_VISION,
+    PipelineStageName.CHECK_INTEGRITY,
+    PipelineStageName.CHECK_EVIDENCE,
+    PipelineStageName.CHECK_HISTORY,
+    PipelineStageName.DECIDE,
 )
 
 

@@ -19,6 +19,8 @@ async def health_check(settings: Annotated[Settings, Depends(get_settings)]) -> 
         "service": settings.app_name,
         "version": settings.app_version,
         "environment": settings.environment,
+        "llm_model": settings.llm_model,
+        "llm_provider": settings.llm_provider,
     }
 
 
@@ -33,4 +35,7 @@ async def readiness_check(
         "status": "ready" if cache_ok else "degraded",
         "service": settings.app_name,
         "redis": cache_ok,
+        "llm_model": settings.llm_model,
+        "llm_provider": settings.llm_provider,
+        "gemini_configured": bool(settings.gemini_api_key),
     }

@@ -26,7 +26,7 @@ from app.engines.claim_understanding_engine import LLMClaimUnderstandingEngine
 def settings() -> Settings:
     return Settings(
         gemini_api_key="test-key",
-        llm_model="gemini-2.0-flash-001",
+        llm_model="gemini-2.5-flash",
         llm_temperature=0.0,
         llm_max_tokens=1024,
     )

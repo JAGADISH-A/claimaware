@@ -37,10 +37,12 @@ class OutputAggregator(IOutputAggregator):
             status = ClaimDecisionStatus.FAILED
 
         engine_outputs = EngineOutputs(
-            validated_paths=list(context.validated_paths),
-            processed_paths=list(context.processed_paths),
-            image_metadata=list(context.image_metadata),
-            damage_assessments=list(context.damage_assessments),
+            claim_understanding=context.claim_understanding,
+            vision_analysis=context.vision_analysis,
+            image_integrity=context.image_integrity,
+            evidence_requirement=context.evidence_requirement,
+            user_history=context.user_history,
+            decision=context.decision,
             verification=context.verification_result,
         )
 

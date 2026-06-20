@@ -489,7 +489,7 @@ class TestGeminiManipulationProvider:
     def settings(self) -> Settings:
         return Settings(
             gemini_api_key="test-key",
-            llm_model="gemini-2.0-flash-001",
+            llm_model="gemini-2.5-flash",
             llm_temperature=0.0,
         )
 
@@ -539,14 +539,14 @@ class TestGeminiManipulationProvider:
         async def side_effect(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            if call_count < 3:
+            if call_count < 2:
                 raise error
             return success
 
         with patch.object(provider._client.aio.models, "generate_content", side_effect=side_effect):
             result = await provider.analyse(str(img_path))
 
-        assert call_count == 3
+        assert call_count == 2
         assert result.risk_score == 0.1
 
 

@@ -11,7 +11,7 @@ import json
 import re
 
 from app.engines.integrity.models import ObjectValidationResult, RiskIndicator
-from app.engines.integrity.prompts import OBJECT_VALIDATION_PROMPT
+from app.engines.integrity.prompts import OBJECT_VALIDATION_PROMPT, OBJECT_VALIDATION_SCHEMA
 from app.engines.vision.providers import IVisionProvider
 from app.logging import get_logger
 
@@ -36,7 +36,9 @@ class ObjectValidator:
             expected_part=expected_part,
         )
         try:
-            response = await self._provider.analyze(image_path, prompt)
+            response = await self._provider.analyze(
+                image_path, prompt, response_schema=OBJECT_VALIDATION_SCHEMA
+            )
             return self._parse_response(response.text, image_path)
         except Exception:
             logger.warning("Object validation failed for %s", image_path)
@@ -74,15 +76,32 @@ class ObjectValidator:
 
     @staticmethod
     def _extract_json(text: str) -> dict[str, object]:
+        """Extract JSON from model output, handling code fences and surrounding text."""
         fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
         if fenced:
-            text = fenced.group(1)
+            text = fenced.group(1).strip()
+
+        text = text.strip()
+        if not text:
+            return {}
+
         try:
             result = json.loads(text)
             if isinstance(result, dict):
                 return result
         except json.JSONDecodeError:
             pass
+
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                result = json.loads(text[start : end + 1])
+                if isinstance(result, dict):
+                    return result
+            except json.JSONDecodeError:
+                pass
+
         return {}
 
     @staticmethod

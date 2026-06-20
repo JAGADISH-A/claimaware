@@ -25,6 +25,7 @@ from app.engines.vision.models import (
 from app.engines.vision.prompts import (
     CLAIM_CONTEXT_TEMPLATE,
     SINGLE_IMAGE_TEMPLATE,
+    VISION_ANALYSIS_SCHEMA,
     VISION_ANALYSIS_SYSTEM_PROMPT,
 )
 from app.engines.vision.providers import IVisionProvider
@@ -206,7 +207,9 @@ class VisionAnalysisEngine(IVisionAnalysisEngine):
             return VisionAnalysisResult()
 
         prompt = self._build_system_prompt(claim_summary)
-        response = await self._provider.analyze_multi(image_paths, prompt)
+        response = await self._provider.analyze_multi(
+            image_paths, prompt, response_schema=VISION_ANALYSIS_SCHEMA
+        )
         result = self._parse_response(response.text, image_paths)
 
         # Post-process: normalize to exact competition values
@@ -282,13 +285,29 @@ class VisionAnalysisEngine(IVisionAnalysisEngine):
         """Best-effort extraction of a JSON object from model output."""
         fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
         if fenced:
-            text = fenced.group(1)
+            text = fenced.group(1).strip()
+
+        text = text.strip()
+        if not text:
+            return {}
+
         try:
             result = json.loads(text)
             if isinstance(result, dict):
                 return result
         except json.JSONDecodeError:
             pass
+
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                result = json.loads(text[start : end + 1])
+                if isinstance(result, dict):
+                    return result
+            except json.JSONDecodeError:
+                pass
+
         return {}
 
     # ------------------------------------------------------------------

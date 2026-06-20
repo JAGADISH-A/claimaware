@@ -6,18 +6,24 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.engines.interfaces.image_analysis import ImageMetadata
-from app.models.claim import Claim, DamageAssessment, VerificationResult
+from app.evaluation.models import DecisionOutputs
+from app.engines.claim_understanding.models import ClaimUnderstandingResult
+from app.engines.evidence.models import EvidenceRequirementResult
+from app.engines.history.models import UserHistoryResult
+from app.engines.integrity.models import ImageIntegrityResult
+from app.engines.vision.models import VisionAnalysisResult
+from app.models.claim import Claim, VerificationResult
 
 
 class PipelineStageName(StrEnum):
     """Ordered pipeline stages executed by the orchestrator."""
 
-    VALIDATE_IMAGES = "validate_images"
-    PREPROCESS_IMAGES = "preprocess_images"
-    EXTRACT_METADATA = "extract_metadata"
-    DETECT_DAMAGE = "detect_damage"
-    EVALUATE_CLAIM = "evaluate_claim"
+    UNDERSTAND_CLAIM = "understand_claim"
+    ANALYZE_VISION = "analyze_vision"
+    CHECK_INTEGRITY = "check_integrity"
+    CHECK_EVIDENCE = "check_evidence"
+    CHECK_HISTORY = "check_history"
+    DECIDE = "decide"
 
 
 class PipelineStageStatus(StrEnum):
@@ -65,12 +71,24 @@ class PipelineState(BaseModel):
 
 
 class EngineOutputs(BaseModel):
-    """Collected outputs from all pipeline engines."""
+    """Collected outputs from all production pipeline engines."""
 
-    validated_paths: list[str] = Field(default_factory=list)
-    processed_paths: list[str] = Field(default_factory=list)
-    image_metadata: list[ImageMetadata] = Field(default_factory=list)
-    damage_assessments: list[DamageAssessment] = Field(default_factory=list)
+    claim_understanding: ClaimUnderstandingResult = Field(
+        default_factory=ClaimUnderstandingResult,
+    )
+    vision_analysis: VisionAnalysisResult = Field(
+        default_factory=VisionAnalysisResult,
+    )
+    image_integrity: ImageIntegrityResult = Field(
+        default_factory=ImageIntegrityResult,
+    )
+    evidence_requirement: EvidenceRequirementResult = Field(
+        default_factory=EvidenceRequirementResult,
+    )
+    user_history: UserHistoryResult = Field(
+        default_factory=UserHistoryResult,
+    )
+    decision: DecisionOutputs | None = None
     verification: VerificationResult | None = None
 
 
@@ -78,10 +96,23 @@ class PipelineContext(BaseModel):
     """Mutable context passed sequentially through pipeline stages."""
 
     claim: Claim
-    validated_paths: list[str] = Field(default_factory=list)
-    processed_paths: list[str] = Field(default_factory=list)
-    image_metadata: list[ImageMetadata] = Field(default_factory=list)
-    damage_assessments: list[DamageAssessment] = Field(default_factory=list)
+    claim_object: str = ""
+    claim_understanding: ClaimUnderstandingResult = Field(
+        default_factory=ClaimUnderstandingResult,
+    )
+    vision_analysis: VisionAnalysisResult = Field(
+        default_factory=VisionAnalysisResult,
+    )
+    image_integrity: ImageIntegrityResult = Field(
+        default_factory=ImageIntegrityResult,
+    )
+    evidence_requirement: EvidenceRequirementResult = Field(
+        default_factory=EvidenceRequirementResult,
+    )
+    user_history: UserHistoryResult = Field(
+        default_factory=UserHistoryResult,
+    )
+    decision: DecisionOutputs | None = None
     verification_result: VerificationResult | None = None
 
     @property

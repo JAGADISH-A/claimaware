@@ -50,11 +50,24 @@ class Settings(BaseSettings):
 
     # LLM provider configuration
     llm_provider: str = "gemini"
-    llm_model: str = "gemini-2.0-flash-001"
+    llm_model: str = "gemini-2.5-flash"
     llm_api_key: str = ""
     gemini_api_key: str = ""
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_max_tokens: int = Field(default=1024, ge=1)
+
+    # LLM retry configuration
+    llm_max_retries: int = Field(default=3, ge=1)
+    llm_retry_base_delay: float = Field(default=0.5, ge=0.0)
+    vlm_max_retries: int = Field(default=2, ge=1)
+
+    # Rate limiting and concurrency
+    rate_limit_burst: int = Field(default=1, ge=1)
+    rate_limit_sustained_per_second: float = Field(default=0.083, ge=0.01)
+    max_concurrent_llm_calls: int = Field(default=1, ge=1)
+
+    # Batch processing delay between Gemini requests (seconds)
+    llm_request_delay_seconds: float = Field(default=12.0, ge=0.0)
 
     # Dataset loader — all competition files are required
     dataset_dir: Path = Field(default=Path("data"))

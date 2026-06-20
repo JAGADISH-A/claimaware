@@ -1,4 +1,9 @@
-"""Claim processing orchestrator — coordinates engines without business rules."""
+"""Claim processing orchestrator — coordinates production engines.
+
+Wires the claim understanding, vision analysis, image integrity,
+evidence requirement, user history, and decision engines into a
+single end-to-end pipeline with retries, caching, and state persistence.
+"""
 
 import asyncio
 import json
@@ -9,9 +14,13 @@ from uuid import UUID
 
 from app.cache.interfaces.cache_service import ICacheService
 from app.config.settings import Settings
-from app.engines.interfaces.damage_detection import IDamageDetectionEngine
-from app.engines.interfaces.image_analysis import IImageAnalysisEngine
-from app.evaluation.interfaces.claim_evaluator import IClaimEvaluator
+from app.engines.claim_understanding_engine import LLMClaimUnderstandingEngine
+from app.engines.evidence_requirement_engine import EvidenceRequirementEngine
+from app.engines.image_integrity_engine import ImageIntegrityEngine
+from app.engines.user_history_engine import UserHistoryEngine
+from app.engines.vision_analysis_engine import VisionAnalysisEngine
+from app.evaluation.decision_engine import DecisionEngine
+from app.evaluation.models import DecisionInputs
 from app.logging import get_logger
 from app.models.claim import Claim
 from app.models.pipeline import (
@@ -26,9 +35,10 @@ from app.models.pipeline import (
 from app.orchestrator.exceptions import PipelineCancelledError, PipelineStageError
 from app.orchestrator.interfaces.claim_processing_orchestrator import IClaimProcessingOrchestrator
 from app.orchestrator.interfaces.verification_orchestrator import IVerificationOrchestrator
+from app.orchestrator.output_aggregator import OutputAggregator
+from app.orchestrator.pipeline_keys import pipeline_decision_key
 from app.orchestrator.interfaces.output_aggregator import IOutputAggregator
 from app.orchestrator.interfaces.pipeline_state_manager import IPipelineStateManager
-from app.orchestrator.pipeline_keys import pipeline_decision_key
 
 logger = get_logger(__name__)
 
@@ -36,21 +46,27 @@ StageHandler = Callable[[PipelineContext], Awaitable[None]]
 
 
 class ClaimProcessingOrchestrator(IClaimProcessingOrchestrator, IVerificationOrchestrator):
-    """Coordinates pipeline stages, retries, state, cache, and output aggregation."""
+    """Coordinates production pipeline stages with retries, state, cache."""
 
     def __init__(
         self,
-        image_engine: IImageAnalysisEngine,
-        damage_engine: IDamageDetectionEngine,
-        evaluator: IClaimEvaluator,
+        claim_understanding_engine: LLMClaimUnderstandingEngine,
+        vision_analysis_engine: VisionAnalysisEngine,
+        image_integrity_engine: ImageIntegrityEngine,
+        evidence_requirement_engine: EvidenceRequirementEngine,
+        user_history_engine: UserHistoryEngine,
+        decision_engine: DecisionEngine,
         cache: ICacheService,
         state_manager: IPipelineStateManager,
         output_aggregator: IOutputAggregator,
         settings: Settings,
     ) -> None:
-        self._image_engine = image_engine
-        self._damage_engine = damage_engine
-        self._evaluator = evaluator
+        self._claim_understanding = claim_understanding_engine
+        self._vision_analysis = vision_analysis_engine
+        self._image_integrity = image_integrity_engine
+        self._evidence_requirement = evidence_requirement_engine
+        self._user_history = user_history_engine
+        self._decision_engine = decision_engine
         self._cache = cache
         self._state_manager = state_manager
         self._output_aggregator = output_aggregator
@@ -80,11 +96,12 @@ class ClaimProcessingOrchestrator(IClaimProcessingOrchestrator, IVerificationOrc
         )
 
         stage_handlers: list[tuple[PipelineStageName, StageHandler]] = [
-            (PipelineStageName.VALIDATE_IMAGES, self._stage_validate_images),
-            (PipelineStageName.PREPROCESS_IMAGES, self._stage_preprocess_images),
-            (PipelineStageName.EXTRACT_METADATA, self._stage_extract_metadata),
-            (PipelineStageName.DETECT_DAMAGE, self._stage_detect_damage),
-            (PipelineStageName.EVALUATE_CLAIM, self._stage_evaluate_claim),
+            (PipelineStageName.UNDERSTAND_CLAIM, self._stage_understand_claim),
+            (PipelineStageName.ANALYZE_VISION, self._stage_analyze_vision),
+            (PipelineStageName.CHECK_INTEGRITY, self._stage_check_integrity),
+            (PipelineStageName.CHECK_EVIDENCE, self._stage_check_evidence),
+            (PipelineStageName.CHECK_HISTORY, self._stage_check_history),
+            (PipelineStageName.DECIDE, self._stage_decide),
         ]
 
         error_message: str | None = None
@@ -163,6 +180,10 @@ class ClaimProcessingOrchestrator(IClaimProcessingOrchestrator, IVerificationOrc
         self._log_event("pipeline_cancel_requested", claim_id=claim_id)
         return True
 
+    # ------------------------------------------------------------------
+    # Stage runners with graceful error handling
+    # ------------------------------------------------------------------
+
     async def _run_stage(
         self,
         stage_name: PipelineStageName,
@@ -236,36 +257,74 @@ class ClaimProcessingOrchestrator(IClaimProcessingOrchestrator, IVerificationOrc
             attempts=self._max_retries,
         )
 
-    async def _stage_validate_images(self, context: PipelineContext) -> None:
-        validated: list[str] = []
-        for image_path in context.claim.image_paths:
-            is_valid = await self._image_engine.validate_image(image_path)
-            if is_valid:
-                validated.append(image_path)
-        context.validated_paths = validated
+    # ------------------------------------------------------------------
+    # Production stage handlers
+    # ------------------------------------------------------------------
 
-    async def _stage_preprocess_images(self, context: PipelineContext) -> None:
-        processed: list[str] = []
-        for image_path in context.validated_paths:
-            processed_path = await self._image_engine.preprocess(image_path)
-            processed.append(processed_path)
-        context.processed_paths = processed
+    async def _stage_understand_claim(self, context: PipelineContext) -> None:
+        """Stage 1: Parse user claim text into structured understanding."""
+        result = await self._claim_understanding.understand(context.claim.claimant_name)
+        context.claim_understanding = result
+        context.claim_object = context.claim.claimant_name
 
-    async def _stage_extract_metadata(self, context: PipelineContext) -> None:
-        metadata = []
-        for image_path in context.processed_paths:
-            metadata.append(await self._image_engine.extract_metadata(image_path))
-        context.image_metadata = metadata
-
-    async def _stage_detect_damage(self, context: PipelineContext) -> None:
-        context.damage_assessments = await self._damage_engine.batch_detect(context.processed_paths)
-
-    async def _stage_evaluate_claim(self, context: PipelineContext) -> None:
-        claim_for_eval = context.claim.model_copy(update={"image_paths": context.processed_paths})
-        context.verification_result = await self._evaluator.evaluate(
-            claim_for_eval,
-            context.damage_assessments,
+    async def _stage_analyze_vision(self, context: PipelineContext) -> None:
+        """Stage 2: Analyse images for damage via VLM."""
+        claim_summary = context.claim_understanding.normalized_claim
+        result = await self._vision_analysis.analyse_with_claim(
+            context.claim.image_paths,
+            claim_summary=claim_summary,
         )
+        context.vision_analysis = result
+
+    async def _stage_check_integrity(self, context: PipelineContext) -> None:
+        """Stage 3: Run quality, validation, EXIF, and manipulation checks."""
+        result = await self._image_integrity.verify(
+            context.claim.image_paths,
+            expected_object=context.claim_object,
+            expected_part=context.claim_understanding.claimed_part.value,
+        )
+        context.image_integrity = result
+
+    async def _stage_check_evidence(self, context: PipelineContext) -> None:
+        """Stage 4: Match claim against evidence requirements."""
+        result = await self._evidence_requirement.evaluate(
+            claim_object=context.claim_object,
+            issue_type=context.claim_understanding.damage_type.value,
+            image_paths=context.claim.image_paths,
+        )
+        context.evidence_requirement = result
+
+    async def _stage_check_history(self, context: PipelineContext) -> None:
+        """Stage 5: Assess user history for risk flags."""
+        result = await self._user_history.assess(user_id=context.claim.policy_number)
+        context.user_history = result
+
+    async def _stage_decide(self, context: PipelineContext) -> None:
+        """Stage 6: Run deterministic decision engine."""
+        inputs = DecisionInputs(
+            user_id=context.claim.policy_number,
+            claim_object=context.claim_object,
+            claim_text=context.claim_understanding.raw_input,
+            claim_understanding=context.claim_understanding,
+            vision_analysis=context.vision_analysis,
+            image_integrity=context.image_integrity,
+            evidence_requirement=context.evidence_requirement,
+            user_history=context.user_history,
+            image_paths=context.claim.image_paths,
+        )
+        decision = await self._decision_engine.evaluate(inputs)
+        context.decision = decision
+
+        from app.models.claim import VerificationResult
+        context.verification_result = VerificationResult(
+            is_valid=decision.claim_status == "supported",
+            confidence=1.0 if decision.claim_status == "supported" else 0.5 if decision.claim_status == "contradicted" else 0.3,
+            flags=[decision.risk_flags] if decision.risk_flags != "none" else [],
+        )
+
+    # ------------------------------------------------------------------
+    # Cache + state helpers
+    # ------------------------------------------------------------------
 
     async def _load_cached_decision(self, claim_id: UUID) -> ClaimDecision | None:
         payload = await self._cache.get(pipeline_decision_key(claim_id))

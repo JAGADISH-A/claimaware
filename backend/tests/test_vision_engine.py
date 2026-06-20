@@ -26,7 +26,7 @@ from app.engines.vision.providers import GeminiVisionProvider, VisionProviderRes
 def settings() -> Settings:
     return Settings(
         gemini_api_key="test-key",
-        llm_model="gemini-2.0-flash-001",
+        llm_model="gemini-2.5-flash",
         llm_temperature=0.0,
         llm_max_tokens=1024,
     )
@@ -40,7 +40,7 @@ def provider(settings: Settings) -> GeminiVisionProvider:
 def _mock_gemini_response(text: str) -> MagicMock:
     response = MagicMock()
     response.text = text
-    response.model_version = "gemini-2.0-flash-001"
+    response.model_version = "gemini-2.5-flash"
     response.usage_metadata = MagicMock(
         prompt_token_count=100,
         candidates_token_count=50,
@@ -76,7 +76,7 @@ class TestGeminiVisionProviderAnalyze:
 
         assert isinstance(result, VisionProviderResponse)
         assert "rear_bumper" in result.text
-        assert result.model == "gemini-2.0-flash-001"
+        assert result.model == provider._model
         assert result.usage is not None
         assert result.usage["total_tokens"] == 150
 
@@ -100,14 +100,14 @@ class TestGeminiVisionProviderAnalyze:
         async def side_effect(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            if call_count < 3:
+            if call_count < 2:
                 raise error
             return success
 
         with patch.object(provider._client.aio.models, "generate_content", side_effect=side_effect):
             result = await provider.analyze(str(img), "prompt")
 
-        assert call_count == 3
+        assert call_count == 2
         assert "ok" in result.text
 
 
@@ -270,7 +270,7 @@ class TestVisionAnalysisEngine:
 
         captured_prompt: list[str] = []
 
-        async def fake_analyze_multi(image_paths, prompt):
+        async def fake_analyze_multi(image_paths, prompt, response_schema=None):
             captured_prompt.append(prompt)
             return VisionProviderResponse(text="{}", model="stub")
 

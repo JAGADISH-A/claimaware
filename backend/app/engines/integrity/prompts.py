@@ -6,6 +6,42 @@ The validation prompt instructs the VLM to check three things:
 3. Is any damage visible on the claimed part?
 """
 
+# JSON Schema for structured output — matches the prompt's expected format
+OBJECT_VALIDATION_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "detected_object": {
+            "type": "string",
+            "description": "What object you see in the image.",
+        },
+        "object_matches_claim": {
+            "type": "boolean",
+            "description": "Whether the detected object matches the expected object.",
+        },
+        "claimed_part_visible": {
+            "type": "boolean",
+            "description": "Whether the claimed part is visible in the image.",
+        },
+        "damage_visible": {
+            "type": "boolean",
+            "description": "Whether damage is visible on the claimed part.",
+        },
+        "confidence": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "description": "Confidence in the analysis.",
+        },
+    },
+    "required": [
+        "detected_object",
+        "object_matches_claim",
+        "claimed_part_visible",
+        "damage_visible",
+        "confidence",
+    ],
+}
+
 OBJECT_VALIDATION_PROMPT = """\
 You are an image verification assistant.  The user claims this image
 shows a specific object with a specific damaged part.

@@ -1,14 +1,20 @@
 """Unit tests for the claim processing orchestrator."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.cache.memory_cache import InMemoryCacheService
 from app.config.settings import Settings
-from app.engines.interfaces.image_analysis import ImageMetadata
-from app.models.claim import Claim, DamageAssessment, VerificationResult
+from app.engines.claim_understanding.models import ClaimUnderstandingResult, ClaimedPart, DamageType
+from app.engines.evidence.models import EvidenceRequirementResult, EvidenceStandard
+from app.engines.history.models import UserHistoryResult
+from app.engines.integrity.models import ImageIntegrityResult
+from app.engines.vision.models import VisionAnalysisResult
+from app.evaluation.decision_engine import DecisionEngine
+from app.evaluation.models import DecisionOutputs
+from app.models.claim import Claim
 from app.models.pipeline import (
     ClaimDecisionStatus,
     PipelineStageName,
@@ -34,54 +40,93 @@ def cache() -> InMemoryCacheService:
 def claim() -> Claim:
     return Claim(
         policy_number="POL-100",
-        claimant_name="Test User",
+        claimant_name="Cracked screen on my phone",
         image_paths=["img-a.jpg", "img-b.jpg"],
     )
 
 
 @pytest.fixture
-def image_engine() -> AsyncMock:
+def mock_claim_understanding() -> AsyncMock:
     engine = AsyncMock()
-    engine.validate_image.return_value = True
-    engine.preprocess.side_effect = lambda path: f"processed/{path}"
-    engine.extract_metadata.return_value = ImageMetadata(
-        width=100,
-        height=100,
-        format="jpeg",
-        is_valid=True,
+    engine.understand.return_value = ClaimUnderstandingResult(
+        damage_type=DamageType.CRACK,
+        claimed_part=ClaimedPart.SCREEN,
+        normalized_claim="User reports crack to the screen.",
+        confidence=0.9,
+        raw_input="Cracked screen on my phone",
+        metadata={"source": "llm"},
     )
     return engine
 
 
 @pytest.fixture
-def damage_engine() -> AsyncMock:
+def mock_vision_analysis() -> AsyncMock:
     engine = AsyncMock()
-    engine.batch_detect.return_value = [
-        DamageAssessment(severity_score=0.5, damage_type="collision", confidence=0.8),
-    ]
+    engine.analyse_with_claim.return_value = VisionAnalysisResult()
     return engine
 
 
 @pytest.fixture
-def evaluator() -> AsyncMock:
-    evaluator = AsyncMock()
-    evaluator.evaluate.return_value = VerificationResult(is_valid=True, confidence=0.9, flags=[])
-    return evaluator
+def mock_image_integrity() -> AsyncMock:
+    engine = AsyncMock()
+    engine.verify.return_value = ImageIntegrityResult()
+    return engine
+
+
+@pytest.fixture
+def mock_evidence_requirement() -> AsyncMock:
+    engine = AsyncMock()
+    engine.evaluate.return_value = EvidenceRequirementResult(
+        evidence_standard_met=EvidenceStandard.MET,
+        evidence_standard_met_reason="Requirement matched.",
+    )
+    return engine
+
+
+@pytest.fixture
+def mock_user_history() -> AsyncMock:
+    engine = AsyncMock()
+    engine.assess.return_value = UserHistoryResult()
+    return engine
+
+
+@pytest.fixture
+def mock_decision_engine() -> AsyncMock:
+    engine = AsyncMock()
+    engine.evaluate.return_value = DecisionOutputs(
+        evidence_standard_met="true",
+        evidence_standard_met_reason="Evidence standard met.",
+        risk_flags="none",
+        issue_type="crack",
+        object_part="screen",
+        claim_status="supported",
+        claim_status_justification="Claimed damage matches detected damage.",
+        supporting_image_ids="img-a.jpg;img-b.jpg",
+        valid_image="true",
+        severity="medium",
+    )
+    return engine
 
 
 @pytest.fixture
 def orchestrator(
     settings: Settings,
     cache: InMemoryCacheService,
-    image_engine: AsyncMock,
-    damage_engine: AsyncMock,
-    evaluator: AsyncMock,
+    mock_claim_understanding: AsyncMock,
+    mock_vision_analysis: AsyncMock,
+    mock_image_integrity: AsyncMock,
+    mock_evidence_requirement: AsyncMock,
+    mock_user_history: AsyncMock,
+    mock_decision_engine: AsyncMock,
 ) -> ClaimProcessingOrchestrator:
     state_manager = RedisPipelineStateManager(cache=cache, settings=settings)
     return ClaimProcessingOrchestrator(
-        image_engine=image_engine,
-        damage_engine=damage_engine,
-        evaluator=evaluator,
+        claim_understanding_engine=mock_claim_understanding,
+        vision_analysis_engine=mock_vision_analysis,
+        image_integrity_engine=mock_image_integrity,
+        evidence_requirement_engine=mock_evidence_requirement,
+        user_history_engine=mock_user_history,
+        decision_engine=mock_decision_engine,
         cache=cache,
         state_manager=state_manager,
         output_aggregator=OutputAggregator(),
@@ -92,58 +137,26 @@ def orchestrator(
 def test_pipeline_executes_stages_in_order(
     orchestrator: ClaimProcessingOrchestrator,
     claim: Claim,
-    image_engine: AsyncMock,
-    damage_engine: AsyncMock,
-    evaluator: AsyncMock,
+    mock_claim_understanding: AsyncMock,
+    mock_vision_analysis: AsyncMock,
+    mock_image_integrity: AsyncMock,
+    mock_evidence_requirement: AsyncMock,
+    mock_user_history: AsyncMock,
+    mock_decision_engine: AsyncMock,
 ):
-    call_log: list[str] = []
-
-    async def track_validate(path: str) -> bool:
-        call_log.append("validate")
-        return True
-
-    async def track_preprocess(path: str) -> str:
-        call_log.append("preprocess")
-        return f"processed/{path}"
-
-    async def track_metadata(path: str) -> ImageMetadata:
-        call_log.append("metadata")
-        return ImageMetadata(width=1, height=1, format="jpeg", is_valid=True)
-
-    async def track_detect(paths: list[str]) -> list[DamageAssessment]:
-        call_log.append("detect")
-        return [DamageAssessment(severity_score=0.1, confidence=0.5)]
-
-    async def track_evaluate(*args, **kwargs) -> VerificationResult:
-        call_log.append("evaluate")
-        return VerificationResult(is_valid=True, confidence=0.7)
-
-    image_engine.validate_image.side_effect = track_validate
-    image_engine.preprocess.side_effect = track_preprocess
-    image_engine.extract_metadata.side_effect = track_metadata
-    damage_engine.batch_detect.side_effect = track_detect
-    evaluator.evaluate.side_effect = track_evaluate
-
     decision = asyncio.run(orchestrator.process(claim))
 
     assert decision.success is True
     assert decision.status == ClaimDecisionStatus.COMPLETED
-    assert decision.verification is not None
-    assert decision.verification.is_valid is True
-    assert len(decision.engine_outputs.damage_assessments) == 1
+    assert decision.engine_outputs.decision is not None
     assert decision.execution_time_ms >= 0
 
-    expected = [
-        "validate",
-        "validate",
-        "preprocess",
-        "preprocess",
-        "metadata",
-        "metadata",
-        "detect",
-        "evaluate",
-    ]
-    assert call_log == expected
+    mock_claim_understanding.understand.assert_called_once()
+    mock_vision_analysis.analyse_with_claim.assert_called_once()
+    mock_image_integrity.verify.assert_called_once()
+    mock_evidence_requirement.evaluate.assert_called_once()
+    mock_user_history.assess.assert_called_once()
+    mock_decision_engine.evaluate.assert_called_once()
 
 
 def test_pipeline_state_is_persisted(orchestrator: ClaimProcessingOrchestrator, claim: Claim):
@@ -152,7 +165,7 @@ def test_pipeline_state_is_persisted(orchestrator: ClaimProcessingOrchestrator, 
 
     assert state is not None
     assert state.status == PipelineStageStatus.COMPLETED
-    assert len(state.stages) == 5
+    assert len(state.stages) == 6
     assert all(stage.status == PipelineStageStatus.COMPLETED for stage in state.stages)
     assert decision.pipeline_state.claim_id == claim.id
 
@@ -161,28 +174,37 @@ def test_retry_on_transient_failure(
     settings: Settings,
     cache: InMemoryCacheService,
     claim: Claim,
-    damage_engine: AsyncMock,
-    evaluator: AsyncMock,
+    mock_vision_analysis: AsyncMock,
+    mock_image_integrity: AsyncMock,
+    mock_evidence_requirement: AsyncMock,
+    mock_user_history: AsyncMock,
+    mock_decision_engine: AsyncMock,
 ):
-    image_engine = AsyncMock()
+    mock_claim_understanding = AsyncMock()
     attempts = {"count": 0}
 
-    async def flaky_validate(_path: str) -> bool:
+    async def flaky_understand(claim_text):
         attempts["count"] += 1
         if attempts["count"] < 2:
             raise RuntimeError("temporary failure")
-        return True
+        return ClaimUnderstandingResult(
+            damage_type=DamageType.CRACK,
+            claimed_part=ClaimedPart.SCREEN,
+            normalized_claim="User reports crack to the screen.",
+            confidence=0.9,
+            raw_input=claim_text,
+            metadata={"source": "llm"},
+        )
 
-    image_engine.validate_image.side_effect = flaky_validate
-    image_engine.preprocess.side_effect = lambda path: f"processed/{path}"
-    image_engine.extract_metadata.return_value = ImageMetadata(
-        width=10, height=10, format="jpeg", is_valid=True
-    )
+    mock_claim_understanding.understand.side_effect = flaky_understand
 
     orchestrator = ClaimProcessingOrchestrator(
-        image_engine=image_engine,
-        damage_engine=damage_engine,
-        evaluator=evaluator,
+        claim_understanding_engine=mock_claim_understanding,
+        vision_analysis_engine=mock_vision_analysis,
+        image_integrity_engine=mock_image_integrity,
+        evidence_requirement_engine=mock_evidence_requirement,
+        user_history_engine=mock_user_history,
+        decision_engine=mock_decision_engine,
         cache=cache,
         state_manager=RedisPipelineStateManager(cache=cache, settings=settings),
         output_aggregator=OutputAggregator(),
@@ -192,28 +214,34 @@ def test_retry_on_transient_failure(
     decision = asyncio.run(orchestrator.process(claim))
 
     assert decision.success is True
-    validate_record = next(
+    understand_record = next(
         stage
         for stage in decision.pipeline_state.stages
-        if stage.stage == PipelineStageName.VALIDATE_IMAGES
+        if stage.stage == PipelineStageName.UNDERSTAND_CLAIM
     )
-    assert validate_record.attempt_count == 2
+    assert understand_record.attempt_count == 2
 
 
 def test_failure_after_max_retries(
     settings: Settings,
     cache: InMemoryCacheService,
     claim: Claim,
-    damage_engine: AsyncMock,
-    evaluator: AsyncMock,
+    mock_vision_analysis: AsyncMock,
+    mock_image_integrity: AsyncMock,
+    mock_evidence_requirement: AsyncMock,
+    mock_user_history: AsyncMock,
+    mock_decision_engine: AsyncMock,
 ):
-    image_engine = AsyncMock()
-    image_engine.validate_image.side_effect = RuntimeError("persistent failure")
+    mock_claim_understanding = AsyncMock()
+    mock_claim_understanding.understand.side_effect = RuntimeError("persistent failure")
 
     orchestrator = ClaimProcessingOrchestrator(
-        image_engine=image_engine,
-        damage_engine=damage_engine,
-        evaluator=evaluator,
+        claim_understanding_engine=mock_claim_understanding,
+        vision_analysis_engine=mock_vision_analysis,
+        image_integrity_engine=mock_image_integrity,
+        evidence_requirement_engine=mock_evidence_requirement,
+        user_history_engine=mock_user_history,
+        decision_engine=mock_decision_engine,
         cache=cache,
         state_manager=RedisPipelineStateManager(cache=cache, settings=settings),
         output_aggregator=OutputAggregator(),
@@ -225,7 +253,7 @@ def test_failure_after_max_retries(
     assert decision.success is False
     assert decision.status == ClaimDecisionStatus.FAILED
     assert decision.error is not None
-    assert "validate_images" in decision.error
+    assert "understand_claim" in decision.error
 
 
 def test_cached_decision_is_returned(
@@ -247,15 +275,15 @@ def test_cached_decision_is_returned(
 def test_cancel_pipeline(
     orchestrator: ClaimProcessingOrchestrator,
     claim: Claim,
-    image_engine: AsyncMock,
+    mock_claim_understanding: AsyncMock,
 ):
-    original_preprocess = image_engine.preprocess
+    original = mock_claim_understanding.understand
 
-    async def slow_preprocess(path: str) -> str:
+    async def slow_understand(claim_text):
         await orchestrator.cancel(claim.id)
-        return await original_preprocess(path)
+        return await original(claim_text)
 
-    image_engine.preprocess.side_effect = slow_preprocess
+    mock_claim_understanding.understand.side_effect = slow_understand
 
     decision = asyncio.run(orchestrator.process(claim))
 

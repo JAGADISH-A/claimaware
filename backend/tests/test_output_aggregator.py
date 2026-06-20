@@ -20,7 +20,7 @@ def test_output_aggregator_does_not_apply_business_rules():
     state = PipelineState(
         claim_id=claim.id,
         status=PipelineStageStatus.COMPLETED,
-        stages=[StageExecutionRecord(stage=PipelineStageName.EVALUATE_CLAIM, status=PipelineStageStatus.COMPLETED)],
+        stages=[StageExecutionRecord(stage=PipelineStageName.DECIDE, status=PipelineStageStatus.COMPLETED)],
     )
 
     decision = OutputAggregator().aggregate(

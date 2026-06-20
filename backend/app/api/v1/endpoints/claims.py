@@ -1,67 +1,74 @@
-"""Claim API endpoints (placeholder routes)."""
+"""Claim API endpoints — process and evaluate claims."""
 
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import FileResponse
 
-from app.schemas.claim import (
-    ClaimCreateRequest,
-    ClaimResponse,
-    ClaimStatusResponse,
-    ClaimVerificationRequest,
-    ClaimVerificationResponse,
+from app.config.settings import Settings, get_settings
+from app.core.dependencies import (
+    get_claim_processing_orchestrator,
 )
-from app.services.interfaces.claim_service import IClaimService
-from app.services.interfaces.verification_service import IVerificationService
-from app.core.dependencies import get_claim_service, get_verification_service
+from app.orchestrator.interfaces.claim_processing_orchestrator import IClaimProcessingOrchestrator
+from app.services.evaluation_service import EvaluationPipeline
+from app.services.processing_service import ProcessingService
 
 router = APIRouter()
 
 
-@router.post("/", response_model=ClaimResponse, status_code=status.HTTP_201_CREATED)
-async def create_claim(
-    request: ClaimCreateRequest,
-    claim_service: Annotated[IClaimService, Depends(get_claim_service)],
-) -> ClaimResponse:
-    """Create a new damage claim."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Claim creation not yet implemented",
-    )
+@router.post("/process")
+async def process_claims(
+    settings: Annotated[Settings, Depends(get_settings)],
+    orchestrator: Annotated[IClaimProcessingOrchestrator, Depends(get_claim_processing_orchestrator)],
+) -> dict:
+    """Process all claims from claims.csv and generate output.csv.
+
+    Returns a summary with claims processed, runtime, and output.csv location.
+    """
+    try:
+        service = ProcessingService(orchestrator=orchestrator, settings=settings)
+        summary = await service.process_all()
+        return summary
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Processing failed: {exc}",
+        )
 
 
-@router.get("/{claim_id}", response_model=ClaimResponse)
-async def get_claim(
-    claim_id: UUID,
-    claim_service: Annotated[IClaimService, Depends(get_claim_service)],
-) -> ClaimResponse:
-    """Retrieve a claim by ID."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Claim retrieval not yet implemented",
-    )
+@router.post("/evaluate")
+async def evaluate_claims(
+    settings: Annotated[Settings, Depends(get_settings)],
+    orchestrator: Annotated[IClaimProcessingOrchestrator, Depends(get_claim_processing_orchestrator)],
+) -> dict:
+    """Run evaluation against sample_claims.csv.
 
+    First processes all claims, then evaluates predictions against
+    ground-truth labels. Returns metrics summary and report location.
+    """
+    try:
+        processing_service = ProcessingService(orchestrator=orchestrator, settings=settings)
+        processing_summary = await processing_service.process_all()
 
-@router.post("/verify", response_model=ClaimVerificationResponse)
-async def verify_claim(
-    request: ClaimVerificationRequest,
-    verification_service: Annotated[IVerificationService, Depends(get_verification_service)],
-) -> ClaimVerificationResponse:
-    """Initiate AI verification for a claim."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Claim verification not yet implemented",
-    )
+        eval_pipeline = EvaluationPipeline(settings=settings)
+        eval_metrics = await eval_pipeline.run()
 
-
-@router.get("/{claim_id}/status", response_model=ClaimStatusResponse)
-async def get_claim_status(
-    claim_id: UUID,
-    verification_service: Annotated[IVerificationService, Depends(get_verification_service)],
-) -> ClaimStatusResponse:
-    """Get verification status for a claim."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Status lookup not yet implemented",
-    )
+        return {
+            "processing": processing_summary,
+            "evaluation": eval_metrics,
+        }
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Evaluation failed: {exc}",
+        )

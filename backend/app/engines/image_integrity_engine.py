@@ -29,7 +29,10 @@ from app.engines.integrity.models import (
     RiskIndicator,
     SingleImageIntegrityResult,
 )
-from app.engines.integrity.providers import IManipulationDetectionProvider
+from app.engines.integrity.providers import (
+    IManipulationDetectionProvider,
+    MANIPULATION_DETECTION_SCHEMA,
+)
 from app.engines.integrity.quality import ImageQualityAnalyzer
 from app.engines.integrity.validation import ObjectValidator
 from app.engines.interfaces.image_integrity import IImageIntegrityEngine
@@ -40,7 +43,6 @@ logger = get_logger(__name__)
 
 _CACHE_PREFIX = "image_integrity"
 _CACHE_TTL_SECONDS = 3600
-_VLM_MAX_RETRIES = 2
 _VLM_RETRY_DELAY = 0.3
 
 
@@ -67,6 +69,12 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
         self._manipulation = manipulation_provider
         self._settings = settings
         self._cache = cache
+        manipulation_status = "enabled" if manipulation_provider else "disabled"
+        logger.info(
+            "ImageIntegrityEngine initialized: manipulation=%s cache=%s",
+            manipulation_status,
+            "enabled" if cache else "disabled",
+        )
 
     async def verify(
         self,
@@ -173,7 +181,7 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
         expected_part: str,
     ) -> ObjectValidationResult:
         last_error: Exception | None = None
-        for attempt in range(1, _VLM_MAX_RETRIES + 1):
+        for attempt in range(1, self._settings.vlm_max_retries + 1):
             try:
                 return await self._validator.validate(
                     image_path, expected_object, expected_part
@@ -183,11 +191,11 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
                 logger.warning(
                     "Object validation failed (attempt %d/%d) for %s: %s",
                     attempt,
-                    _VLM_MAX_RETRIES,
+                    self._settings.vlm_max_retries,
                     image_path,
                     exc,
                 )
-                if attempt < _VLM_MAX_RETRIES:
+                if attempt < self._settings.vlm_max_retries:
                     await asyncio.sleep(_VLM_RETRY_DELAY * attempt)
 
         logger.warning(
@@ -202,9 +210,11 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
             return None
 
         last_error: Exception | None = None
-        for attempt in range(1, _VLM_MAX_RETRIES + 1):
+        for attempt in range(1, self._settings.vlm_max_retries + 1):
             try:
-                response = await self._manipulation.analyse(image_path)
+                response = await self._manipulation.analyse(
+                    image_path, response_schema=MANIPULATION_DETECTION_SCHEMA
+                )
                 risks: list[RiskIndicator] = []
                 if response.risk_score > 0.5:
                     risks.append(RiskIndicator.POSSIBLE_MANIPULATION)
@@ -219,11 +229,11 @@ class ImageIntegrityEngine(IImageIntegrityEngine):
                 logger.warning(
                     "Manipulation check failed (attempt %d/%d) for %s: %s",
                     attempt,
-                    _VLM_MAX_RETRIES,
+                    self._settings.vlm_max_retries,
                     image_path,
                     exc,
                 )
-                if attempt < _VLM_MAX_RETRIES:
+                if attempt < self._settings.vlm_max_retries:
                     await asyncio.sleep(_VLM_RETRY_DELAY * attempt)
 
         logger.warning(

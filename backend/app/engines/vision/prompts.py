@@ -5,6 +5,74 @@ normalized field values.  Issue type, part name, and severity values
 must match the allowed competition set exactly.
 """
 
+# JSON Schema for structured output — matches the prompt's expected format
+VISION_ANALYSIS_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "detected_objects": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "bounding_box": {
+                        "type": "object",
+                        "properties": {
+                            "x_min": {"type": "number"},
+                            "y_min": {"type": "number"},
+                            "x_max": {"type": "number"},
+                            "y_max": {"type": "number"},
+                        },
+                    },
+                },
+            },
+        },
+        "detected_damage": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "damage_type": {"type": "string"},
+                    "description": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "bounding_box": {
+                        "type": "object",
+                        "properties": {
+                            "x_min": {"type": "number"},
+                            "y_min": {"type": "number"},
+                            "x_max": {"type": "number"},
+                            "y_max": {"type": "number"},
+                        },
+                    },
+                },
+            },
+        },
+        "damaged_parts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "part_name": {"type": "string"},
+                    "damage_type": {"type": "string"},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["none", "low", "medium", "high", "critical", "unknown"],
+                    },
+                    "severity_score": {"type": "number"},
+                    "confidence": {"type": "number"},
+                },
+            },
+        },
+        "overall_severity": {
+            "type": "string",
+            "enum": ["none", "low", "medium", "high", "critical", "unknown"],
+        },
+        "overall_severity_score": {"type": "number"},
+        "confidence": {"type": "number"},
+    },
+}
+
 VISION_ANALYSIS_SYSTEM_PROMPT = """\
 You are a damage-claim vision analyst for an insurance verification platform.
 

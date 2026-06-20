@@ -21,9 +21,32 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings: Settings = app.state.settings
     setup_logging(settings)
 
-    # Fail fast — validate all required competition datasets at startup.
+    try:
+        import google.genai
+        sdk_version = google.genai.__version__
+    except (ImportError, AttributeError):
+        sdk_version = "unknown"
+
+    logger.info(
+        "Starting %s v%s (env=%s)",
+        settings.app_name,
+        settings.app_version,
+        settings.environment,
+    )
+    logger.info(
+        "LLM configuration: provider=%s model=%s sdk=%s",
+        settings.llm_provider,
+        settings.llm_model,
+        sdk_version,
+    )
+    logger.info(
+        "Cache: redis=%s gemini_api_key=%s",
+        settings.redis_url,
+        "configured" if settings.gemini_api_key else "not configured",
+    )
+
     loader = DatasetLoaderService(settings=settings)
-    bundle = loader.load_all()  # raises FileNotFoundError if any file missing
+    bundle = loader.load_all()
     logger.info(
         "Competition datasets loaded: claims=%d samples=%d output=%d history=%d evidence=%d",
         bundle.claims.count,

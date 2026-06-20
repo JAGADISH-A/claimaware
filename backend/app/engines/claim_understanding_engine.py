@@ -12,7 +12,7 @@ import asyncio
 import hashlib
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from google import genai
 from google.genai import types
@@ -34,12 +34,46 @@ from app.engines.claim_understanding.prompts import (
 from app.engines.interfaces.claim_understanding import IClaimUnderstandingEngine
 from app.logging import get_logger
 
+if TYPE_CHECKING:
+    from app.core.rate_limiter import AsyncConcurrencyLimiter, AsyncTokenBucketRateLimiter
+
 logger = get_logger(__name__)
 
 _CACHE_PREFIX = "claim_understanding"
 _CACHE_TTL_SECONDS = 3600
-_MAX_RETRIES = 3
-_RETRY_BASE_DELAY = 0.5
+
+# JSON Schema for structured output — matches the prompt's expected format
+CLAIM_UNDERSTANDING_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "damage_type": {
+            "type": "string",
+            "enum": [
+                "crack", "scratch", "dent", "water_damage", "burn",
+                "missing_part", "discoloration", "malfunction", "other",
+            ],
+        },
+        "claimed_part": {
+            "type": "string",
+            "enum": [
+                "screen", "back_cover", "battery", "camera", "button",
+                "charging_port", "speaker", "microphone", "frame", "lens",
+                "display", "other",
+            ],
+        },
+        "normalized_claim": {
+            "type": "string",
+            "description": "Concise professional restatement of the user claim.",
+        },
+        "confidence": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "description": "Confidence in the extraction, not severity.",
+        },
+    },
+    "required": ["damage_type", "claimed_part", "normalized_claim", "confidence"],
+}
 
 
 class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
@@ -53,11 +87,21 @@ class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
         self,
         settings: Settings,
         cache: ICacheService | None = None,
+        rate_limiter: AsyncTokenBucketRateLimiter | None = None,
+        concurrency_limiter: AsyncConcurrencyLimiter | None = None,
     ) -> None:
         self._settings = settings
         self._cache = cache
         self._client = genai.Client(api_key=settings.gemini_api_key)
         self._model = settings.llm_model
+        self._rate_limiter = rate_limiter
+        self._concurrency_limiter = concurrency_limiter
+        logger.info(
+            "LLMClaimUnderstandingEngine initialized with model=%s rate_limiter=%s concurrency=%s",
+            self._model,
+            "enabled" if rate_limiter else "disabled",
+            "enabled" if concurrency_limiter else "disabled",
+        )
 
     # ------------------------------------------------------------------
     # Public interface
@@ -100,10 +144,43 @@ class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
     # LLM call with retry
     # ------------------------------------------------------------------
 
+    _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+    _429_MAX_RETRIES = 1
+    _429_RETRY_DELAY = 5.0
+
+    def _is_retryable_error(self, exc: Exception) -> bool:
+        """Determine if an error is transient and worth retrying."""
+        if isinstance(exc, TimeoutError):
+            return True
+        if isinstance(exc, APIError):
+            status = getattr(exc, "code", None)
+            return status in self._RETRYABLE_STATUS_CODES
+        if isinstance(exc, (ConnectionError, OSError)):
+            return True
+        return False
+
+    def _is_rate_limit_error(self, exc: Exception) -> bool:
+        """Check if error is a 429 rate limit."""
+        if isinstance(exc, APIError):
+            return getattr(exc, "code", None) == 429
+        return False
+
+    def _get_retry_after_delay(self, exc: Exception) -> float | None:
+        """Extract Retry-After header from API error if available."""
+        if isinstance(exc, APIError):
+            retry_after = getattr(exc, "retry_after", None)
+            if retry_after is not None:
+                try:
+                    return float(retry_after)
+                except (TypeError, ValueError):
+                    pass
+        return None
+
     async def _call_llm_with_retry(self, user_claim: str) -> ClaimUnderstandingResult:
         last_error: Exception | None = None
+        rate_limit_retries = 0
 
-        for attempt in range(1, _MAX_RETRIES + 1):
+        for attempt in range(1, self._settings.llm_max_retries + 1):
             try:
                 raw_response = await self._call_llm(user_claim)
                 parsed = self._parse_llm_response(raw_response, user_claim)
@@ -112,33 +189,58 @@ class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
                 logger.warning(
                     "LLM response validation failed (attempt %d/%d), will retry",
                     attempt,
-                    _MAX_RETRIES,
+                    self._settings.llm_max_retries,
                 )
             except (APIError, TimeoutError) as exc:
                 last_error = exc
+                if self._is_rate_limit_error(exc):
+                    rate_limit_retries += 1
+                    if rate_limit_retries > self._429_MAX_RETRIES:
+                        logger.warning(
+                            "Rate limit (429) exceeded max retries (%d), falling back",
+                            self._429_MAX_RETRIES,
+                        )
+                        break
+                    delay = self._get_retry_after_delay(exc) or self._429_RETRY_DELAY
+                    logger.warning(
+                        "Rate limited (429), retrying in %.1fs (attempt %d/%d)",
+                        delay, rate_limit_retries, self._429_MAX_RETRIES,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                if not self._is_retryable_error(exc):
+                    logger.warning(
+                        "LLM call failed with non-retryable error: %s", exc
+                    )
+                    break
                 logger.warning(
                     "LLM call failed (attempt %d/%d): %s",
                     attempt,
-                    _MAX_RETRIES,
+                    self._settings.llm_max_retries,
                     exc,
                 )
             except Exception as exc:
                 last_error = exc
+                if not self._is_retryable_error(exc):
+                    logger.warning(
+                        "LLM call failed with non-retryable error: %s", exc
+                    )
+                    break
                 logger.warning(
                     "Unexpected error during LLM call (attempt %d/%d): %s",
                     attempt,
-                    _MAX_RETRIES,
+                    self._settings.llm_max_retries,
                     exc,
                 )
 
-            if attempt < _MAX_RETRIES:
-                delay = _RETRY_BASE_DELAY * (2 ** (attempt - 1))
-                logger.debug("Retrying in %.1fs\u2026", delay)
+            if attempt < self._settings.llm_max_retries:
+                delay = self._settings.llm_retry_base_delay * (2 ** (attempt - 1))
+                logger.debug("Retrying in %.1fs...", delay)
                 await asyncio.sleep(delay)
 
         logger.warning(
             "All %d LLM attempts failed, falling back to keyword parser: %s",
-            _MAX_RETRIES,
+            self._settings.llm_max_retries,
             last_error,
         )
         return self._keyword_fallback(user_claim)
@@ -146,16 +248,28 @@ class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
     async def _call_llm(self, user_claim: str) -> str:
         user_prompt = CLAIM_UNDERSTANDING_USER_TEMPLATE.format(user_claim=user_claim)
 
-        response = await self._client.aio.models.generate_content(
-            model=self._model,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=CLAIM_UNDERSTANDING_SYSTEM_PROMPT,
-                temperature=self._settings.llm_temperature,
-                max_output_tokens=self._settings.llm_max_tokens,
-                response_mime_type="application/json",
-            ),
-        )
+        # Acquire rate limiter and concurrency limiter before API call
+        if self._rate_limiter is not None:
+            await self._rate_limiter.acquire()
+        if self._concurrency_limiter is not None:
+            await self._concurrency_limiter.acquire()
+
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._model,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=CLAIM_UNDERSTANDING_SYSTEM_PROMPT,
+                    temperature=self._settings.llm_temperature,
+                    max_output_tokens=self._settings.llm_max_tokens,
+                    response_mime_type="application/json",
+                    response_schema=CLAIM_UNDERSTANDING_SCHEMA,
+                ),
+            )
+        finally:
+            # Always release concurrency limiter
+            if self._concurrency_limiter is not None:
+                self._concurrency_limiter.release()
 
         content = response.text
         if content is None:
@@ -172,8 +286,11 @@ class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
         user_claim: str,
     ) -> ClaimUnderstandingResult | None:
         try:
-            data: dict[str, Any] = json.loads(raw_response)
-        except json.JSONDecodeError as exc:
+            data: dict[str, Any] = self._extract_json(raw_response)
+            if not data:
+                logger.warning("No JSON found in LLM response")
+                return None
+        except Exception as exc:
             logger.warning("Failed to parse LLM JSON: %s", exc)
             return None
 
@@ -225,6 +342,36 @@ class LLMClaimUnderstandingEngine(IClaimUnderstandingEngine):
         if not result.normalized_claim:
             return False
         return True
+
+    @staticmethod
+    def _extract_json(text: str) -> dict[str, Any]:
+        """Extract JSON from model output, handling code fences and surrounding text."""
+        fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+        if fenced:
+            text = fenced.group(1).strip()
+
+        text = text.strip()
+        if not text:
+            return {}
+
+        try:
+            result = json.loads(text)
+            if isinstance(result, dict):
+                return result
+        except json.JSONDecodeError:
+            pass
+
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                result = json.loads(text[start : end + 1])
+                if isinstance(result, dict):
+                    return result
+            except json.JSONDecodeError:
+                pass
+
+        return {}
 
     # ------------------------------------------------------------------
     # Keyword-based fallback (preserved from original implementation)
